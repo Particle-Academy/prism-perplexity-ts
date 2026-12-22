@@ -106,9 +106,9 @@ carries the status and the provider's message, not the request headers. That
 matters because a thrown error in an agent framework tends to end up in a log,
 a span, or a model's context.
 
-A key with a control character inside it, such as a line break, throws
-`invalid_argument` before anything is sent, because the error `fetch` throws for
-it shows the whole key. Two texts are passed on as they are: the provider's own
+Line breaks, tabs and spaces around the key are removed. A key with a control
+character inside it, such as a line break, throws `invalid_argument` before
+anything is sent, because the error `fetch` throws for it shows the whole key. Two texts are passed on as they are: the provider's own
 message, and an error thrown by your own `fetch`.
 
 ## Parity

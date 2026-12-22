@@ -80,9 +80,13 @@ const MAX_REDIRECTS = 10;
  * `Location` carrying a user name or password is not followed either.
  *
  * A relative `baseUrl` is read from the address of the page, as `fetch` in a
- * browser would. Without a page address every call throws `invalid_argument`, and
- * so it does for an API key with a control character inside it, because no header
- * can carry one. Nothing is sent in either case.
+ * browser would. Without a page address every call throws `invalid_argument`
+ * before anything is sent.
+ *
+ * Line breaks, tabs and spaces around the API key are removed, because a key read
+ * from a file often ends in a line break. With a control character inside the key
+ * every call throws `invalid_argument` before anything is sent: the error `fetch`
+ * throws for a line break there shows the whole key.
  *
  * A custom `fetch` MUST honour `redirect: 'manual'` and hand each redirect back
  * unfollowed. Where a response came from is read only from its `url` and
@@ -106,9 +110,10 @@ export function fetchTransport(options: {
 }): HttpClient {
   const baseUrl = (options.baseUrl ?? 'https://api.perplexity.ai').replace(/\/$/, '');
   const doFetch = options.fetch ?? globalThis.fetch;
-  const keyCanBeSent = canBeSent(options.apiKey);
+  const apiKey = String(options.apiKey).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
+  const keyCanBeSent = !/[\x00-\x1f\x7f]/.test(apiKey);
   const headers = {
-    Authorization: `Bearer ${options.apiKey}`,
+    Authorization: `Bearer ${apiKey}`,
     'Content-Type': 'application/json',
   };
 
@@ -175,14 +180,6 @@ export function fetchTransport(options: {
 
     return { status, json };
   };
-}
-
-/**
- * Whether a header can carry the key. `fetch` drops white space at the end of a
- * header value, and its error for any other line break shows the whole value.
- */
-function canBeSent(apiKey: string): boolean {
-  return !/[\x00-\x08\x0a-\x1f\x7f]/.test(String(apiKey).replace(/[\t\n\r ]+$/, ''));
 }
 
 /** `url` itself when it is absolute, otherwise `url` read from the address of the page. */
