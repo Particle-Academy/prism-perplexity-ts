@@ -58,72 +58,84 @@ afterEach(() => {
 
 describe('a relative base URL', () => {
   const PAGE = 'https://app.example.test/chat/today';
+  const ANSWERED = 'https://app.example.test/api/search';
 
   it.each([
-    ['a path', '/api/pplx', 'https://app.example.test/api/pplx/search'],
-    ['a path with a slash at the end', '/api/pplx/', 'https://app.example.test/api/pplx/search'],
-    ['a path relative to the page', 'api', 'https://app.example.test/chat/api/search'],
-    ['nothing', '', 'https://app.example.test/search'],
-    ['a host without a scheme', '//proxy.example.test/pplx', 'https://proxy.example.test/pplx/search'],
-  ])('that is %s is read from the page address', async (_label, baseUrl, address) => {
-    vi.stubGlobal('location', { href: PAGE });
-    const { sent, http } = platform(() => from(address, FOUND), baseUrl);
+    ['a path', '/api/pplx', '/api/pplx/search'],
+    ['a path with a slash at the end', '/api/pplx/', '/api/pplx/search'],
+    ['a path relative to the page', 'api', 'api/search'],
+    ['nothing', '', '/search'],
+    ['a host without a scheme', '//proxy.example.test/pplx', '//proxy.example.test/pplx/search'],
+  ])('that is %s is handed to the platform\'s fetch as it was written, page or no page', async (_label, baseUrl, address) => {
+    for (const location of [undefined, { href: PAGE }]) {
+      vi.stubGlobal('location', location);
+      const { sent, http } = platform(() => new Response(FOUND), baseUrl);
+
+      expect(await search(http, 'prism')).toEqual(RESULTS);
+      expect(sent.map((s) => s.url)).toEqual([address]);
+    }
+  });
+
+  it('accepts the answer from the address the platform chose', async () => {
+    const { http } = platform(() => from(ANSWERED, FOUND), '/api');
 
     expect(await search(http, 'prism')).toEqual(RESULTS);
-    expect(sent.map((s) => s.url)).toEqual([address]);
   });
 
-  it('follows a redirect on the page origin', async () => {
+  it.each(
+    [301, 302, 303, 307, 308].flatMap((status) =>
+      ['/moved', 'https://other.example.test/'].map((location) => [status, location] as const),
+    ),
+  )('does not follow a %i to %s, and does not return its body', async (status, location) => {
     vi.stubGlobal('location', { href: PAGE });
-    const { sent, http } = platform(
-      (url, hop) => (hop === 1 ? from(url, null, { status: 307, headers: { location: '/moved' } }) : from(url, FOUND)),
-      '/api',
-    );
-
-    expect(await search(http, 'prism')).toEqual(RESULTS);
-    expect(sent.map((s) => s.url)).toEqual(['https://app.example.test/api/search', 'https://app.example.test/moved']);
-  });
-
-  it('does not follow a redirect to another origin', async () => {
-    vi.stubGlobal('location', { href: PAGE });
-    const { sent, http } = platform(
-      (url) => from(url, null, { status: 307, headers: { location: 'https://other.example.test/moved' } }),
-      '/api',
-    );
-
-    expect((await failure(() => search(http, 'prism'))).code).toBe('provider_error');
-    expect(sent).toHaveLength(1);
-  });
-
-  it('has an answer from another origin refused', async () => {
-    vi.stubGlobal('location', { href: PAGE });
-    const { http } = platform(() => from('https://other.example.test/api/search', FOUND), '/api');
-
-    expect((await failure(() => search(http, 'prism'))).code).toBe('provider_error');
-  });
-
-  it.each([
-    ['there is no page address', undefined],
-    ['the page address has no origin to start from', { href: 'about:blank' }],
-    ['the page is a file', { href: 'file:///C:/app/index.html' }],
-    ['the page address is not text', { href: 42 }],
-  ])('is refused before anything is sent when %s', async (_label, location) => {
-    vi.stubGlobal('location', location);
-    const { sent, http } = platform(() => new Response(FOUND), '/api/pplx');
+    const { sent, http } = platform(() => from(ANSWERED, FOUND, { status, headers: { location } }), '/api');
 
     const error = await failure(() => search(http, 'prism'));
 
-    expect(error.code).toBe('invalid_argument');
-    expect(error.message).toContain('baseUrl');
-    expect(sent).toEqual([]);
+    expect(error.code).toBe('provider_error');
+    expect(error.status).toBe(status);
+    expect(JSON.stringify(error)).not.toContain('https://example.test');
+    expect(sent).toHaveLength(1);
   });
 
-  it('that is absolute is sent as it was written, page or no page', async () => {
-    vi.stubGlobal('location', { href: PAGE });
-    const { sent, http } = recording(() => new Response(FOUND), { baseUrl: `${BASE}/v1/` });
+  it.each([
+    ['a redirect the browser hides', { type: 'opaqueredirect', redirected: false, url: ANSWERED, status: 0 }],
+    ['an answer marked as redirected', { type: 'basic', redirected: true, url: ANSWERED, status: 200 }],
+  ])('refuses %s, and does not return its body', async (_label, fields) => {
+    let read = false;
+    const { sent, http } = platform(
+      () => ({ ...fields, headers: new Headers(), body: null, json: async () => { read = true; return JSON.parse(FOUND); } }),
+      '/api',
+    );
 
-    expect(await search(http, 'prism')).toEqual(RESULTS);
-    expect(sent.map((s) => s.url)).toEqual([`${BASE}/v1/search`]);
+    const error = await failure(() => search(http, 'prism'));
+
+    expect(error.code).toBe('provider_error');
+    expect(JSON.stringify(error)).not.toContain('https://example.test');
+    expect(read).toBe(false);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("gives the platform's own error where the platform cannot read it, without the key", async () => {
+    // Node's own fetch: it refuses the address before it opens a connection.
+    const http = fetchTransport({ apiKey: KEY, baseUrl: '/api' });
+
+    const error = await search(http, 'prism').then(() => undefined, (reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(TypeError);
+    for (let one: unknown = error; one instanceof Error; one = one.cause) {
+      expect(`${String(one)} ${String(one.stack)} ${JSON.stringify(one)}`).not.toContain(KEY);
+    }
+  });
+
+  it('that is absolute instead is sent as it was written, page or no page', async () => {
+    for (const location of [undefined, { href: PAGE }]) {
+      vi.stubGlobal('location', location);
+      const { sent, http } = platform(() => new Response(FOUND), `${BASE}/v1/`);
+
+      expect(await search(http, 'prism')).toEqual(RESULTS);
+      expect(sent.map((s) => s.url)).toEqual([`${BASE}/v1/search`]);
+    }
   });
 });
 
