@@ -1,0 +1,277 @@
+/**
+ * Unusual base URLs, keys, redirects and response bodies, and inputs that change during a call.
+ *
+ * No test here opens a connection: every fetch is a function that returns an answer.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AgentClient, PerplexityError, embeddings, fetchTransport, search } from '../src/index.js';
+
+const KEY = 'pplx-test-edge-key';
+const BASE = 'https://api.example.test';
+const FOUND = '{"results":[{"url":"https://example.test"}]}';
+const RESULTS = [{ url: 'https://example.test' }];
+
+interface Sent {
+  url: string;
+  init: RequestInit;
+}
+
+function recording(reply: (url: string, hop: number) => unknown, options: { apiKey?: string; baseUrl?: string } = {}) {
+  const sent: Sent[] = [];
+  const http = fetchTransport({
+    apiKey: KEY,
+    baseUrl: BASE,
+    ...options,
+    fetch: (async (url: string, init: RequestInit) => {
+      sent.push({ url, init });
+      return reply(url, sent.length);
+    }) as unknown as typeof globalThis.fetch,
+  });
+  return { sent, http };
+}
+
+/** A response with the address a browser reports: always absolute. */
+function from(url: string, body: string | null, init: ResponseInit = {}): Response {
+  const response = new Response(body, init);
+  Object.defineProperty(response, 'url', { value: url });
+  return response;
+}
+
+async function failure(action: () => Promise<unknown>): Promise<PerplexityError> {
+  try {
+    await action();
+  } catch (error) {
+    expect(error).toBeInstanceOf(PerplexityError);
+    return error as PerplexityError;
+  }
+  throw new Error('the call did not fail');
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('a relative base URL', () => {
+  const PAGE = 'https://app.example.test/chat/today';
+
+  it.each([
+    ['a path', '/api/pplx', 'https://app.example.test/api/pplx/search'],
+    ['a path with a slash at the end', '/api/pplx/', 'https://app.example.test/api/pplx/search'],
+    ['a path relative to the page', 'api', 'https://app.example.test/chat/api/search'],
+    ['nothing', '', 'https://app.example.test/search'],
+    ['a host without a scheme', '//proxy.example.test/pplx', 'https://proxy.example.test/pplx/search'],
+  ])('that is %s is read from the page address', async (_label, baseUrl, address) => {
+    vi.stubGlobal('location', { href: PAGE });
+    const { sent, http } = recording(() => from(address, FOUND), { baseUrl });
+
+    expect(await search(http, 'prism')).toEqual(RESULTS);
+    expect(sent.map((s) => s.url)).toEqual([address]);
+  });
+
+  it('follows a redirect on the page origin and no other', async () => {
+    vi.stubGlobal('location', { href: PAGE });
+    const same = recording(
+      (url, hop) => (hop === 1 ? from(url, null, { status: 307, headers: { location: '/moved' } }) : from(url, FOUND)),
+      { baseUrl: '/api' },
+    );
+    const other = recording((url) => from(url, null, { status: 307, headers: { location: 'https://other.example.test/moved' } }), {
+      baseUrl: '/api',
+    });
+
+    expect(await search(same.http, 'prism')).toEqual(RESULTS);
+    expect(same.sent.map((s) => s.url)).toEqual(['https://app.example.test/api/search', 'https://app.example.test/moved']);
+    expect((await failure(() => search(other.http, 'prism'))).code).toBe('provider_error');
+    expect(other.sent).toHaveLength(1);
+  });
+
+  it('has an answer from another origin refused', async () => {
+    vi.stubGlobal('location', { href: PAGE });
+    const { http } = recording(() => from('https://other.example.test/api/search', FOUND), { baseUrl: '/api' });
+
+    expect((await failure(() => search(http, 'prism'))).code).toBe('provider_error');
+  });
+
+  it.each([
+    ['there is no page address', undefined],
+    ['the page address has no origin to start from', { href: 'about:blank' }],
+    ['the page is a file', { href: 'file:///C:/app/index.html' }],
+    ['the page address is not text', { href: 42 }],
+  ])('is refused before anything is sent when %s', async (_label, location) => {
+    vi.stubGlobal('location', location);
+    const { sent, http } = recording(() => new Response(FOUND), { baseUrl: '/api/pplx' });
+
+    const error = await failure(() => search(http, 'prism'));
+
+    expect(error.code).toBe('invalid_argument');
+    expect(error.message).toContain('baseUrl');
+    expect(sent).toEqual([]);
+  });
+
+  it('that is absolute is sent as it was written, page or no page', async () => {
+    vi.stubGlobal('location', { href: PAGE });
+    const { sent, http } = recording(() => new Response(FOUND), { baseUrl: `${BASE}/v1/` });
+
+    expect(await search(http, 'prism')).toEqual(RESULTS);
+    expect(sent.map((s) => s.url)).toEqual([`${BASE}/v1/search`]);
+  });
+});
+
+describe('a response body that is not read', () => {
+  const kept: Response[] = [];
+
+  /** Keeps a copy it never reads, as a fetch that logs or retries does. */
+  function keepingACopy(response: Response): Response {
+    kept.push(response.clone());
+    return response;
+  }
+
+  async function settled(action: Promise<unknown>): Promise<string> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<string>((resolve) => {
+      timer = setTimeout(() => resolve('still waiting'), 1000);
+    });
+    try {
+      return await Promise.race([action.then(() => 'answered', (error: PerplexityError) => error.code), late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  it.each([
+    ['a redirect that is followed', 'answered', () => {
+      const { http } = recording((_url, hop) =>
+        hop === 1
+          ? keepingACopy(new Response('moved', { status: 307, headers: { location: '/moved' } }))
+          : new Response(FOUND));
+      return search(http, 'prism');
+    }],
+    ['a redirect that is not followed', 'provider_error', () => {
+      const { http } = recording(() =>
+        keepingACopy(new Response('moved', { status: 307, headers: { location: 'https://other.example.test/' } })));
+      return search(http, 'prism');
+    }],
+    ['an answer from another origin', 'provider_error', () => {
+      const { http } = recording(() => keepingACopy(from('https://other.example.test/', FOUND)));
+      return search(http, 'prism');
+    }],
+    ['a redirect while waiting for an agent', 'provider_error', () => {
+      const { http } = recording(() =>
+        keepingACopy(new Response('moved', { status: 302, headers: { location: 'https://other.example.test/' } })));
+      return new AgentClient(http, async () => {}).wait('run-1', 1, 0);
+    }],
+  ])('does not hold up the call when a copy is kept of %s', async (_label, outcome, action) => {
+    expect(await settled(action())).toBe(outcome);
+  });
+
+  it.each([
+    ['throws', () => { throw new Error('cannot cancel'); }],
+    ['fails later', () => Promise.reject(new Error('cannot cancel'))],
+    ['returns nothing', () => undefined],
+  ])('does not change the error when its cancel %s', async (_label, cancel) => {
+    const { http } = recording(() => ({
+      type: 'basic', redirected: false, url: '', status: 302,
+      headers: new Headers({ location: 'https://other.example.test/' }), body: { cancel },
+    }));
+
+    expect((await failure(() => search(http, 'prism'))).status).toBe(302);
+  });
+});
+
+describe('an address of another scheme that names the same origin', () => {
+  it.each([301, 302, 303, 307, 308])('is not followed on a %i', async (status) => {
+    const { sent, http } = recording(() => new Response(null, { status, headers: { location: `blob:${BASE}/id` } }));
+
+    const error = await failure(() => search(http, 'prism'));
+
+    expect(error.code).toBe('provider_error');
+    expect(error.status).toBe(status);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('is refused as the address of an answer', async () => {
+    const { http } = recording(() => from(`blob:${BASE}/id`, FOUND));
+
+    expect((await failure(() => search(http, 'prism'))).code).toBe('provider_error');
+  });
+});
+
+describe('the inputs of embeddings', () => {
+  const TWO = { data: [{ index: 0, embedding: [1] }, { index: 1, embedding: [2] }] };
+
+  it('may be reused by the caller while the call runs', async () => {
+    const inputs = ['a', 'b'];
+    const { sent, http } = recording(() => new Response(JSON.stringify(TWO)));
+
+    const call = embeddings(http, { model: 'm', inputs });
+    inputs.length = 0;
+
+    expect((await call).embeddings).toEqual([[1], [2]]);
+    expect(JSON.parse(String(sent[0]?.init.body)).inputs).toEqual(['a', 'b']);
+  });
+
+  it('are counted as they were sent, not as they are when the answer arrives', async () => {
+    const inputs = ['a', 'b'];
+    const { http } = recording(() => new Response('{"data":[]}'));
+
+    const call = embeddings(http, { model: 'm', inputs });
+    inputs.length = 0;
+
+    expect((await failure(() => call)).code).toBe('invalid_response');
+  });
+
+  it('are counted before a client of the caller changes the body', async () => {
+    const http = async (request: { body?: unknown }) => {
+      (request.body as { inputs: string[] }).inputs.length = 0;
+      return { status: 200, json: TWO };
+    };
+
+    expect((await embeddings(http, { model: 'm', inputs: ['a', 'b'] })).embeddings).toEqual([[1], [2]]);
+  });
+});
+
+describe('an API key that no header can carry', () => {
+  it.each([
+    ['a line feed', 'first-half\nsecond-half'],
+    ['a carriage return', 'first-half\rsecond-half'],
+    ['both', 'first-half\r\nsecond-half'],
+    ['a null character', 'first-half\0second-half'],
+    ['an escape character', 'first-half\x1bsecond-half'],
+    ['a delete character', 'first-half\x7fsecond-half'],
+    ['a line feed at the start', '\nfirst-half-second-half'],
+  ])('because of %s is refused before anything is sent, without being shown', async (_label, apiKey) => {
+    const { sent, http } = recording((_url) => new Response(FOUND), { apiKey });
+
+    const error = await failure(() => search(http, 'prism'));
+
+    expect(error.code).toBe('invalid_argument');
+    for (const text of [String(error), String(error.stack), JSON.stringify(error)]) {
+      expect(text).not.toContain('first-half');
+      expect(text).not.toContain('second-half');
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it('does not include one that only ends in a line break', async () => {
+    const { sent, http } = recording(() => new Response(FOUND), { apiKey: `${KEY}\r\n` });
+
+    expect(await search(http, 'prism')).toEqual(RESULTS);
+    expect(new Headers(sent[0]?.init.headers).get('authorization')).toBe(`Bearer ${KEY}`);
+  });
+});
+
+describe("a custom fetch's status", () => {
+  it.each([
+    ['missing', undefined],
+    ['null', null],
+    ['text', '200'],
+  ])('that is %s is refused', async (_label, status) => {
+    const { http } = recording(() => ({
+      type: 'basic', redirected: false, url: '', status, headers: new Headers(), body: null, json: async () => JSON.parse(FOUND),
+    }));
+
+    const error = await failure(() => search(http, 'prism'));
+
+    expect(error.code).toBe('provider_error');
+    expect(error.message).toContain('status');
+  });
+});
