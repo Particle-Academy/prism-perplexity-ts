@@ -282,13 +282,12 @@ export async function search(
   query: string | readonly string[],
   options: JsonObject = {},
 ): Promise<JsonObject[]> {
-  const data = await readJson(
+  const { data } = await readJson(
     http,
     { method: 'POST', path: '/search', body: compact({ ...options, query: query as JsonValue }) },
     'The search endpoint did not return a JSON object.',
+    'search_error',
   );
-
-  assertNoError(data, 'search_error');
 
   const results = data.results;
 
@@ -325,7 +324,7 @@ export async function embeddings(
   http: HttpClient,
   request: EmbeddingsRequest,
 ): Promise<EmbeddingsResponse> {
-  const data = await readJson(
+  const { data, status } = await readJson(
     http,
     {
       method: 'POST',
@@ -337,23 +336,52 @@ export async function embeddings(
       }),
     },
     'The embeddings endpoint did not return a JSON object.',
+    'embeddings_error',
   );
 
-  assertNoError(data, 'embeddings_error');
-
-  const rows = Array.isArray(data.data) ? data.data : [];
-
   return {
-    embeddings: rows.filter(isJsonObject).map((row) => {
-      const embedding = row.embedding;
-
-      return Array.isArray(embedding)
-        ? embedding.filter((value): value is number => typeof value === 'number')
-        : [];
-    }),
+    embeddings: vectorsByIndex(data.data, request.inputs.length, status),
     usage: isJsonObject(data.usage) ? data.usage : {},
     model: typeof data.model === 'string' ? data.model : null,
   };
+}
+
+/**
+ * One vector per input, in input order.
+ *
+ * Matched by each result's own `index`, never by arrival: a vector given to the
+ * wrong input looks like any other vector, so nothing later would notice.
+ */
+function vectorsByIndex(data: unknown, count: number, status: number): number[][] {
+  const refuse = (message: string) => new PerplexityError('invalid_response', message, null, status);
+
+  if (!Array.isArray(data) || data.length !== count) {
+    throw refuse('The embeddings response does not hold exactly one result for each input.');
+  }
+
+  const byIndex = new Map<number, unknown>();
+
+  for (const row of data) {
+    const index = isJsonObject(row) ? row.index : null;
+
+    if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= count || byIndex.has(index)) {
+      throw refuse('The embeddings response does not number its results from 0, each number exactly once.');
+    }
+
+    byIndex.set(index, row.embedding);
+  }
+
+  return Array.from({ length: count }, (_, index) => {
+    const vector = byIndex.get(index);
+
+    if (!Array.isArray(vector) || !vector.every((value) => Number.isFinite(value))) {
+      throw refuse(
+        'The embeddings response holds a vector that is not a list of numbers. Encoded vectors are not supported.',
+      );
+    }
+
+    return vector as number[];
+  });
 }
 
 // -- the Agent API -----------------------------------------------------------
@@ -583,26 +611,29 @@ async function readJson(
   http: HttpClient,
   request: HttpRequest,
   unreadable: string,
-): Promise<JsonObject> {
+  fallbackType: string,
+): Promise<{ data: JsonObject; status: number }> {
   const { status, json } = await http(request);
 
   if (!isJsonObject(json)) {
     throw new PerplexityError('unreadable_response', unreadable, null, status);
   }
 
-  return json;
-}
+  // Written so that a status which is no number is an error too.
+  const succeeded = typeof status === 'number' && status >= 200 && status < 300;
 
-function assertNoError(data: JsonObject, fallbackType: string): void {
-  if (data.error === undefined || data.error === null) return;
+  if (!succeeded || (json.error !== undefined && json.error !== null)) {
+    const error = isJsonObject(json.error) ? json.error : {};
 
-  const error = isJsonObject(data.error) ? data.error : {};
+    throw new PerplexityError(
+      'provider_error',
+      typeof error.message === 'string' ? error.message : 'Unknown error',
+      typeof error.type === 'string' ? error.type : fallbackType,
+      status,
+    );
+  }
 
-  throw new PerplexityError(
-    'provider_error',
-    typeof error.message === 'string' ? error.message : 'Unknown error',
-    typeof error.type === 'string' ? error.type : fallbackType,
-  );
+  return { data: json, status };
 }
 
 /**

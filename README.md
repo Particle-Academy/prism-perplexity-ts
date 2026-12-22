@@ -1,7 +1,9 @@
 # Prism Perplexity for TypeScript
 
-Perplexity's search, embeddings and Agent API. The TypeScript port of
+Perplexity's search and Agent API. The TypeScript port of
 [`particle-academy/prism-perplexity`](https://github.com/Particle-Academy/prism-perplexity).
+It also has an `embeddings()` call, which does not yet support the answer form
+Perplexity documents: see [Known limits](#known-limits).
 
 Zero runtime dependencies. Node 22+.
 
@@ -15,16 +17,11 @@ Everything takes an `HttpClient` — a function from a request to a response —
 the transport is yours. `fetchTransport()` is the batteries-included one:
 
 ```ts
-import { embeddings, fetchTransport, search } from '@particle-academy/prism-perplexity';
+import { fetchTransport, search } from '@particle-academy/prism-perplexity';
 
 const http = fetchTransport({ apiKey: process.env.PERPLEXITY_API_KEY! });
 
 const results = await search(http, 'what changed in node 24');
-
-const vectors = await embeddings(http, {
-  model: 'text-embedding-3-small',
-  inputs: ['first', 'second'],
-});
 ```
 
 `fetchTransport()` follows a redirect only while scheme, host and port stay the
@@ -43,7 +40,21 @@ shows that. A mocked response needs a numeric `status`.
 
 `search()` takes a single query or an array of them. A failure throws
 `PerplexityError`, whose `code` names what went wrong rather than leaving you to
-parse a message.
+parse a message. A JSON object with a status outside
+200 to 299 is always a failure: `provider_error`, with that `status`. An answer
+that is not a JSON object throws `unreadable_response`.
+
+## Known limits
+
+**`embeddings()` does not support the answer form Perplexity documents.**
+Perplexity documents each vector as base64 text. This package accepts only a list
+of numbers, so such an answer throws `PerplexityError` with code
+`invalid_response`. Perplexity also documents the request field as `input`; this
+package sends `inputs`.
+
+The answer must also hold exactly one result for each input, and each result its
+own `index`, counted from 0. The vectors come back in the order of your inputs.
+Anything else throws `invalid_response`.
 
 ## The Agent API is long-running, so it is polled explicitly
 

@@ -81,7 +81,7 @@ describe('search', () => {
 describe('embeddings', () => {
   it('posts to /embeddings and returns the vectors', async () => {
     const { http, sent } = transport([
-      ok({ model: 'pplx-embed', data: [{ embedding: [0.1, 0.2] }], usage: { total_tokens: 4 } }),
+      ok({ model: 'pplx-embed', data: [{ index: 0, embedding: [0.1, 0.2] }], usage: { total_tokens: 4 } }),
     ]);
 
     const response = await embeddings(http, { model: 'pplx-embed', inputs: ['hello'] });
@@ -96,7 +96,9 @@ describe('embeddings', () => {
     // Not a flag on the same call. Prism's embeddings abstraction has no concept
     // of "these inputs belong together", so this is reached deliberately rather
     // than pretended to be the same thing.
-    const { http, sent } = transport([ok({ data: [] })]);
+    const { http, sent } = transport([
+      ok({ data: [{ index: 0, embedding: [1] }, { index: 1, embedding: [2] }] }),
+    ]);
     await embeddings(http, {
       model: 'm',
       inputs: ['a', 'b'],
@@ -109,7 +111,7 @@ describe('embeddings', () => {
   });
 
   it('omits document_context when there is none', async () => {
-    const { http, sent } = transport([ok({ data: [] })]);
+    const { http, sent } = transport([ok({ data: [{ index: 0, embedding: [1] }] })]);
     await embeddings(http, { model: 'm', inputs: ['a'] });
 
     expect(sent[0]?.body).not.toHaveProperty('document_context');

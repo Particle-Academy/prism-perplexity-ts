@@ -1,7 +1,7 @@
 {
   "name": "@particle-academy/prism-perplexity",
   "version": "0.3.1",
-  "description": "Perplexity's search, embeddings and Agent API for TypeScript.",
+  "description": "Perplexity's search and Agent API for TypeScript.",
   "type": "module",
   "sideEffects": false,
   "engines": {
