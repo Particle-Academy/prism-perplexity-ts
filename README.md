@@ -25,30 +25,34 @@ const results = await search(http, 'what changed in node 24');
 ```
 
 `fetchTransport()` follows a redirect only while scheme, host and port stay the
-same, and never to a `Location` carrying a user name or password; any other
-redirect throws `PerplexityError` with code `provider_error`.
+same, at most 10 for one call, and never to a `Location` carrying a user name or
+password; any other redirect throws `PerplexityError` with code `provider_error`.
+In a browser no redirect is followed, because `fetch` does not show a page where
+it leads.
 
 A relative `baseUrl`, such as `/api/perplexity` for a proxy on your own site, is
-read from the address of the page. Outside a browser there is no page address,
-and every call then throws `invalid_argument` before anything is sent. If you pass
-your own `fetch`, it gets the relative URL as it is, and every redirect throws
-`provider_error`, because the package cannot know which address is yours.
+handed to `fetch` as it is, the platform's or your own. A browser reads it like
+any relative address on the page; Node's own `fetch` refuses it with its own
+error. Every redirect then throws `provider_error`, because the package cannot know which
+address is yours.
 
 **If you pass your own `fetch`, it must not follow redirects.** It must honour
 `redirect: 'manual'` and return each redirect unfollowed. A fetch that follows
 one itself has already sent your input to the new address, and the package
 cannot always tell. It refuses, with `provider_error`, a response marked
-`redirected`, a response whose `url` is of another origin or is not a string,
-and a response whose `type`, `url`, `redirected` or `status` cannot be read. A response
-without a `url`, as a rebuilt `new Response(text, init)` or a test double has,
-is accepted; if your fetch followed a redirect before rebuilding it, nothing
+`redirected`, a response whose `url` is of another origin (with a relative `baseUrl`
+the origins are not compared) or is not a string, and a response whose `type`,
+`url`, `redirected` or `status` cannot be read. A response without a `url`, as a
+rebuilt `new Response(text, init)` or a test double has, is accepted; if your fetch followed a redirect before rebuilding it, nothing
 shows that. A mocked response needs a numeric `status`.
 
 `search()` takes a single query or an array of them. A failure throws
 `PerplexityError`, whose `code` names what went wrong rather than leaving you to
 parse a message. A JSON object with a status outside
-200 to 299 is always a failure: `provider_error`, with that `status`. An answer
-that is not a JSON object throws `unreadable_response`.
+200 to 299 is a failure: `provider_error`, with that `status`. An answer
+that is not a JSON object throws `unreadable_response`. Your own `HttpClient` must
+return a numeric `status`: `search()` and `embeddings()` refuse an answer without
+one, `AgentClient` does not always.
 
 ## Known limits
 
@@ -111,8 +115,10 @@ a span, or a model's context.
 Line breaks, tabs and spaces around the key are removed. A key that then holds a
 character that cannot stand in a header, such as a line break, throws
 `invalid_argument` before anything is sent, because the error `fetch` throws for
-a line break shows the whole key. Two texts are passed on as they are: the provider's own
-message, and an error thrown by your own `fetch`.
+a line break shows the whole key. Passed on as they are: the provider's own message
+and error type, and an error thrown by `fetch`, the platform's or your own, or by
+your own `HttpClient`. For a `baseUrl` with a user name and password, the error of
+the platform's `fetch` shows them.
 
 ## Parity
 

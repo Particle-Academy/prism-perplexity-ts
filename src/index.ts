@@ -79,11 +79,9 @@ const MAX_REDIRECTS = 10;
  * the one before it, so a chain never leaves the origin it started on. A
  * `Location` carrying a user name or password is not followed either.
  *
- * A relative `baseUrl` is read from the address of the page, as `fetch` in a
- * browser would. Without a page address every call throws `invalid_argument`
- * before anything is sent. A custom `fetch` gets the relative URL as it is. Where
- * it sends that is not known here, so no redirect is followed then, and the
- * response's `url` is not compared.
+ * A relative `baseUrl` is handed to `fetch` as it is, the platform's or a custom
+ * one. Where that sends it is not known here, so no redirect is followed then, and
+ * the response's `url` is not compared.
  *
  * Line breaks, tabs and spaces around the API key are removed, because a key read
  * from a file often ends in a line break. If the key then holds a character that
@@ -124,8 +122,6 @@ export function fetchTransport(options: {
     }
 
     let url = `${baseUrl}${request.path}`;
-    // The caller's own fetch may add its own base, so it gets a relative URL as it is.
-    if (options.fetch === undefined) url = absoluteUrl(url);
     let method: string = request.method;
     let body = request.body === undefined ? undefined : JSON.stringify(request.body);
     let response: Response;
@@ -182,23 +178,6 @@ export function fetchTransport(options: {
 
     return { status, json };
   };
-}
-
-/** `url` itself when it is absolute, otherwise `url` read from the address of the page. */
-function absoluteUrl(url: string): string {
-  if (URL.canParse(url)) return url;
-
-  const page = (globalThis as { location?: { href?: unknown } }).location?.href;
-
-  if (typeof page === 'string' && URL.canParse(url, page)) {
-    const resolved = new URL(url, page);
-    if (resolved.protocol === 'https:' || resolved.protocol === 'http:') return resolved.href;
-  }
-
-  throw new PerplexityError(
-    'invalid_argument',
-    'The baseUrl is not an absolute URL, and there is no page address to read it from.',
-  );
 }
 
 /** Whether both have the same scheme, host and port. A `blob:` URL has the origin of the page that made it. */
@@ -262,7 +241,7 @@ function checkOrigin(requested: string, meta: ResponseMeta): 'same' | 'other' | 
   if (meta.redirected) return 'other';
   if (meta.url === undefined || meta.url === null || meta.url === '') return 'same';
   if (typeof meta.url !== 'string') return 'unknown';
-  // Only the caller's own fetch knows where a relative URL went: nothing to compare with.
+  // Only fetch knows where a relative URL went: nothing to compare with.
   if (!URL.canParse(requested)) return 'same';
   try {
     return sameOrigin(new URL(meta.url), new URL(requested)) ? 'same' : 'other';
