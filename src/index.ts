@@ -84,9 +84,9 @@ const MAX_REDIRECTS = 10;
  * before anything is sent.
  *
  * Line breaks, tabs and spaces around the API key are removed, because a key read
- * from a file often ends in a line break. With a control character inside the key
- * every call throws `invalid_argument` before anything is sent: the error `fetch`
- * throws for a line break there shows the whole key.
+ * from a file often ends in a line break. If the key then holds a character that
+ * cannot stand in a header, every call throws `invalid_argument` before anything is
+ * sent: the error `fetch` throws for a line break there shows the whole key.
  *
  * A custom `fetch` MUST honour `redirect: 'manual'` and hand each redirect back
  * unfollowed. Where a response came from is read only from its `url` and
@@ -111,7 +111,7 @@ export function fetchTransport(options: {
   const baseUrl = (options.baseUrl ?? 'https://api.perplexity.ai').replace(/\/$/, '');
   const doFetch = options.fetch ?? globalThis.fetch;
   const apiKey = String(options.apiKey).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
-  const keyCanBeSent = !/[\x00-\x1f\x7f]/.test(apiKey);
+  const keyCanBeSent = !/[^\t\x20-\x7e\x80-\xff]/.test(apiKey);
   const headers = {
     Authorization: `Bearer ${apiKey}`,
     'Content-Type': 'application/json',
@@ -121,7 +121,7 @@ export function fetchTransport(options: {
     if (!keyCanBeSent) {
       throw new PerplexityError(
         'invalid_argument',
-        'The API key has a control character inside it, such as a line break, so it cannot be sent.',
+        'The API key holds a character that cannot stand in a header, such as a line break, so nothing was sent.',
       );
     }
 
