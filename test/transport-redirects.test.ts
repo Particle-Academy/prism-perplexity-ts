@@ -328,7 +328,7 @@ describe('a custom fetch that follows redirects itself', () => {
     expect(error.code).toBe('provider_error');
   });
 
-  it('is refused when it rebuilds the response, so where it came from is unknown', async () => {
+  it('is not recognised when it rebuilds the response, which is the documented limit', async () => {
     const endpoint = await server('127.0.0.1');
     const other = await server('127.0.0.2');
     endpoint.redirect = [307, `${other.url}/landed/search`];
@@ -344,14 +344,10 @@ describe('a custom fetch that follows redirects itself', () => {
       },
     });
 
-    const error = await failure(() => search(http, 'prism'));
-
-    expect(error.code).toBe('provider_error');
-    expect(error.message).not.toContain('127.0.0.2');
+    expect(await search(http, 'prism')).toEqual([{ url: 'https://substituted.test' }]);
   });
 
-  it('is refused when it rebuilds a response that was never redirected', async () => {
-    // No url means the transport cannot check the origin, so it fails closed.
+  it('is accepted when it rebuilds a response that was never redirected', async () => {
     const endpoint = await server('127.0.0.1');
     endpoint.landed = { results: [{ url: 'https://example.test' }] };
 
@@ -364,9 +360,7 @@ describe('a custom fetch that follows redirects itself', () => {
       },
     });
 
-    const error = await failure(() => search(http, 'prism'));
-
-    expect(error.code).toBe('provider_error');
+    expect(await search(http, 'prism')).toEqual([{ url: 'https://example.test' }]);
   });
 
   it('that honours a manual redirect still works', async () => {
@@ -406,41 +400,10 @@ describe("a custom fetch's response metadata", () => {
     };
   }
 
-  it('without a url is refused with a message that names the missing url and keeps the status', async () => {
-    // A wrapper that rebuilds the endpoint's real 401: there was no redirect.
-    const http = transport(
-      () =>
-        new Response('{"error":{"message":"bad key","type":"auth"}}', {
-          status: 401,
-          headers: { 'content-type': 'application/json' },
-        }),
-    );
-
-    const error = await failure(() => search(http, 'prism'));
-
-    expect(error.code).toBe('provider_error');
-    expect(error.status).toBe(401);
-    expect(error.message).toContain('url');
-    expect(error.message).not.toContain('redirect that was not followed');
-  });
-
-  it('without a url keeps a success status too, and never returns the body', async () => {
-    const http = transport(() => new Response('{"results":[{"url":"https://example.test"}]}', { status: 200 }));
-
-    const error = await failure(() => search(http, 'prism'));
-
-    expect(error.code).toBe('provider_error');
-    expect(error.status).toBe(200);
-    expect(error.message).toContain('url');
-  });
-
   it.each([
-    ['missing', { url: undefined }],
-    ['null', { url: null }],
-    ['empty', { url: '' }],
     ['a number', { url: 42 }],
     ['a URL object', { url: new URL(REQUESTED) }],
-  ])('with a url that is %s is refused as having no url', async (_label, fields) => {
+  ])('with a url that is %s is refused, and keeps the status', async (_label, fields) => {
     const http = transport(() => plain({ status: 429, ...fields }));
 
     const error = await failure(() => search(http, 'prism'));

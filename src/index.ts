@@ -79,19 +79,18 @@ const MAX_REDIRECTS = 10;
  * or password is not followed either.
  *
  * A custom `fetch` MUST honour `redirect: 'manual'` and hand each redirect back
- * unfollowed, and MUST return the `Response` it received rather than a rebuilt
- * one. Where a response came from is read only from its `url` and `redirected`
- * fields, so from a custom `fetch` the transport refuses, with `provider_error`
- * and without returning the body:
+ * unfollowed. Where a response came from is read only from its `url` and
+ * `redirected` fields, so the transport refuses, with `provider_error` and
+ * without returning the body:
  *  - a response with `redirected` set (any truthy value);
  *  - a response whose `url` is of another origin than the one requested;
- *  - a response with no `url` string at all (a rebuilt `Response` has an empty
- *    one), because its origin cannot be checked. This refusal says so, and
- *    keeps the response's status;
+ *  - a response whose `url` is set but is not a string;
  *  - a response whose `status`, `url` or `redirected` cannot be read.
- * A rebuilt response that sets a forged `url` cannot be detected. By the time a
- * response is refused the custom fetch has already sent the request on, which
- * this transport cannot undo.
+ * A response without a `url` (a rebuilt `Response` has an empty one) is
+ * accepted. If the custom fetch followed a redirect and its response has neither
+ * `url` nor `redirected`, or a forged `url`, the transport cannot tell. By the
+ * time a response is refused the custom fetch has already sent the request on,
+ * which this transport cannot undo.
  */
 export function fetchTransport(options: {
   apiKey: string;
@@ -120,10 +119,10 @@ export function fetchTransport(options: {
       // A browser's fetch hides a manual redirect behind an opaque response.
       if (meta.type === 'opaqueredirect') throw redirectNotFollowed(null);
       // A fetch that followed a redirect itself bypassed the check below.
-      const origin = checkOrigin(url, meta, options.fetch !== undefined);
+      const origin = checkOrigin(url, meta);
       if (origin !== 'same') {
         await release(response);
-        throw origin === 'unknown' ? noUrl(meta.status) : redirectNotFollowed(null);
+        throw origin === 'unknown' ? unreadableUrl(meta.status) : redirectNotFollowed(null);
       }
       status = meta.status;
       if (![301, 302, 303, 307, 308].includes(status)) break;
@@ -210,14 +209,15 @@ function readMeta(response: Response): ResponseMeta {
 }
 
 /**
- * 'other' when the response did not come from `requested`; 'unknown' when a
- * custom fetch's response has no url to tell by. A real fetch always reports
- * the url it answered from, so a custom fetch's response without one was
- * rebuilt and is refused. Any truthy `redirected` counts, not only `true`.
+ * 'other' when the response did not come from `requested`; 'unknown' when its
+ * url is something other than a string. A response without a url counts as
+ * 'same' unless it is marked redirected: a rebuilt response and most test
+ * doubles have none. Any truthy `redirected` counts, not only `true`.
  */
-function checkOrigin(requested: string, meta: ResponseMeta, custom: boolean): 'same' | 'other' | 'unknown' {
+function checkOrigin(requested: string, meta: ResponseMeta): 'same' | 'other' | 'unknown' {
   if (meta.redirected) return 'other';
-  if (typeof meta.url !== 'string' || meta.url === '') return custom ? 'unknown' : 'same';
+  if (meta.url === undefined || meta.url === null || meta.url === '') return 'same';
+  if (typeof meta.url !== 'string') return 'unknown';
   try {
     return new URL(meta.url).origin === new URL(requested).origin ? 'same' : 'other';
   } catch {
@@ -244,11 +244,10 @@ async function release(response: Response): Promise<void> {
   }
 }
 
-function noUrl(status: number): PerplexityError {
+function unreadableUrl(status: number): PerplexityError {
   return new PerplexityError(
     'provider_error',
-    'The custom fetch returned a response without a url, so where it came from cannot be checked. ' +
-      'Return the Response that fetch gave you rather than a rebuilt one.',
+    'The fetch returned a response whose url is not a string, so where it came from cannot be checked.',
     null,
     status,
   );
