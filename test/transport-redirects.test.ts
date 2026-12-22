@@ -460,6 +460,28 @@ describe("a custom fetch's response metadata", () => {
     expect(error.code).toBe('provider_error');
   });
 
+  it.each([
+    ['the requested address', REQUESTED],
+    ['nothing', ''],
+  ])('of type opaqueredirect is refused when its url is %s', async (_label, url) => {
+    // What a browser returns for a redirect it was asked not to follow.
+    const asked: unknown[] = [];
+    const http = fetchTransport({
+      apiKey: KEY,
+      baseUrl: BASE,
+      fetch: (async (_input: string, init: RequestInit) => {
+        asked.push(init.redirect);
+        return plain({ type: 'opaqueredirect', status: 0, url });
+      }) as unknown as typeof globalThis.fetch,
+    });
+
+    const error = await failure(() => search(http, 'prism'));
+
+    expect(error.code).toBe('provider_error');
+    expect(error.message).toContain('redirect that was not followed');
+    expect(asked).toEqual(['manual']);
+  });
+
   it('that is an unfollowed redirect without a url is followed on the same origin only', async () => {
     for (const [location, expected] of [
       ['/moved', [REQUESTED, `${BASE}/moved`]],
