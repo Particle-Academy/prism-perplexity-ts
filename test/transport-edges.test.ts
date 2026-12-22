@@ -237,7 +237,7 @@ describe('an API key that no header can carry', () => {
     ['a null character', 'first-half\0second-half'],
     ['an escape character', 'first-half\x1bsecond-half'],
     ['a delete character', 'first-half\x7fsecond-half'],
-    ['a line feed at the start', '\nfirst-half-second-half'],
+    ['a tab', 'first-half\tsecond-half'],
   ])('because of %s is refused before anything is sent, without being shown', async (_label, apiKey) => {
     const { sent, http } = recording((_url) => new Response(FOUND), { apiKey });
 
@@ -251,11 +251,19 @@ describe('an API key that no header can carry', () => {
     expect(sent).toEqual([]);
   });
 
-  it('does not include one that only ends in a line break', async () => {
-    const { sent, http } = recording(() => new Response(FOUND), { apiKey: `${KEY}\r\n` });
+  it.each([
+    ['a line feed at the end', `${KEY}\n`],
+    ['a carriage return and a line feed at the end', `${KEY}\r\n`],
+    ['a space at the end', `${KEY} `],
+    ['a tab at the end', `${KEY}\t`],
+    ['a line feed at the start', `\n${KEY}`],
+    ['a space at the start', ` ${KEY}`],
+    ['white space at both ends', `\t ${KEY} \r\n\n`],
+  ])('is not one with %s: that is removed', async (_label, apiKey) => {
+    const { sent, http } = recording(() => new Response(FOUND), { apiKey });
 
     expect(await search(http, 'prism')).toEqual(RESULTS);
-    expect(new Headers(sent[0]?.init.headers).get('authorization')).toBe(`Bearer ${KEY}`);
+    expect((sent[0]?.init.headers as Record<string, string>).Authorization).toBe(`Bearer ${KEY}`);
   });
 });
 
