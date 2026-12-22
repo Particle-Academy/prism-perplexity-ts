@@ -237,7 +237,7 @@ describe('an API key that no header can carry', () => {
     ['a null character', 'first-half\0second-half'],
     ['an escape character', 'first-half\x1bsecond-half'],
     ['a delete character', 'first-half\x7fsecond-half'],
-    ['a tab', 'first-half\tsecond-half'],
+    ['a character no header knows', 'first-half\u20acsecond-half'],
   ])('because of %s is refused before anything is sent, without being shown', async (_label, apiKey) => {
     const { sent, http } = recording((_url) => new Response(FOUND), { apiKey });
 
@@ -264,6 +264,17 @@ describe('an API key that no header can carry', () => {
 
     expect(await search(http, 'prism')).toEqual(RESULTS);
     expect((sent[0]?.init.headers as Record<string, string>).Authorization).toBe(`Bearer ${KEY}`);
+  });
+
+  it.each([
+    ['a tab', 'first-half\tsecond-half'],
+    ['a space', 'first-half second-half'],
+    ['a letter with an accent', 'first-half\u00e9second-half'],
+  ])('is not one with %s inside: it is sent as it is', async (_label, apiKey) => {
+    const { sent, http } = recording(() => new Response(FOUND), { apiKey });
+
+    expect(await search(http, 'prism')).toEqual(RESULTS);
+    expect(new Headers(sent[0]?.init.headers).get('authorization')).toBe(`Bearer ${apiKey}`);
   });
 });
 
