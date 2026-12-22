@@ -18,16 +18,21 @@ interface Sent {
 
 function recording(reply: (url: string, hop: number) => unknown, options: { apiKey?: string; baseUrl?: string } = {}) {
   const sent: Sent[] = [];
-  const http = fetchTransport({
-    apiKey: KEY,
-    baseUrl: BASE,
-    ...options,
-    fetch: (async (url: string, init: RequestInit) => {
-      sent.push({ url, init });
-      return reply(url, sent.length);
-    }) as unknown as typeof globalThis.fetch,
+  const fetch = (async (url: string, init: RequestInit) => {
+    sent.push({ url, init });
+    return reply(url, sent.length);
+  }) as unknown as typeof globalThis.fetch;
+  return { sent, http: fetchTransport({ apiKey: KEY, baseUrl: BASE, ...options, fetch }) };
+}
+
+/** The same, with the platform's fetch replaced instead of one the caller gives. */
+function platform(reply: (url: string, hop: number) => unknown, baseUrl: string) {
+  const sent: Sent[] = [];
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    sent.push({ url, init });
+    return reply(url, sent.length);
   });
-  return { sent, http };
+  return { sent, http: fetchTransport({ apiKey: KEY, baseUrl }) };
 }
 
 /** A response with the address a browser reports: always absolute. */
@@ -62,31 +67,37 @@ describe('a relative base URL', () => {
     ['a host without a scheme', '//proxy.example.test/pplx', 'https://proxy.example.test/pplx/search'],
   ])('that is %s is read from the page address', async (_label, baseUrl, address) => {
     vi.stubGlobal('location', { href: PAGE });
-    const { sent, http } = recording(() => from(address, FOUND), { baseUrl });
+    const { sent, http } = platform(() => from(address, FOUND), baseUrl);
 
     expect(await search(http, 'prism')).toEqual(RESULTS);
     expect(sent.map((s) => s.url)).toEqual([address]);
   });
 
-  it('follows a redirect on the page origin and no other', async () => {
+  it('follows a redirect on the page origin', async () => {
     vi.stubGlobal('location', { href: PAGE });
-    const same = recording(
+    const { sent, http } = platform(
       (url, hop) => (hop === 1 ? from(url, null, { status: 307, headers: { location: '/moved' } }) : from(url, FOUND)),
-      { baseUrl: '/api' },
+      '/api',
     );
-    const other = recording((url) => from(url, null, { status: 307, headers: { location: 'https://other.example.test/moved' } }), {
-      baseUrl: '/api',
-    });
 
-    expect(await search(same.http, 'prism')).toEqual(RESULTS);
-    expect(same.sent.map((s) => s.url)).toEqual(['https://app.example.test/api/search', 'https://app.example.test/moved']);
-    expect((await failure(() => search(other.http, 'prism'))).code).toBe('provider_error');
-    expect(other.sent).toHaveLength(1);
+    expect(await search(http, 'prism')).toEqual(RESULTS);
+    expect(sent.map((s) => s.url)).toEqual(['https://app.example.test/api/search', 'https://app.example.test/moved']);
+  });
+
+  it('does not follow a redirect to another origin', async () => {
+    vi.stubGlobal('location', { href: PAGE });
+    const { sent, http } = platform(
+      (url) => from(url, null, { status: 307, headers: { location: 'https://other.example.test/moved' } }),
+      '/api',
+    );
+
+    expect((await failure(() => search(http, 'prism'))).code).toBe('provider_error');
+    expect(sent).toHaveLength(1);
   });
 
   it('has an answer from another origin refused', async () => {
     vi.stubGlobal('location', { href: PAGE });
-    const { http } = recording(() => from('https://other.example.test/api/search', FOUND), { baseUrl: '/api' });
+    const { http } = platform(() => from('https://other.example.test/api/search', FOUND), '/api');
 
     expect((await failure(() => search(http, 'prism'))).code).toBe('provider_error');
   });
@@ -98,7 +109,7 @@ describe('a relative base URL', () => {
     ['the page address is not text', { href: 42 }],
   ])('is refused before anything is sent when %s', async (_label, location) => {
     vi.stubGlobal('location', location);
-    const { sent, http } = recording(() => new Response(FOUND), { baseUrl: '/api/pplx' });
+    const { sent, http } = platform(() => new Response(FOUND), '/api/pplx');
 
     const error = await failure(() => search(http, 'prism'));
 
@@ -113,6 +124,58 @@ describe('a relative base URL', () => {
 
     expect(await search(http, 'prism')).toEqual(RESULTS);
     expect(sent.map((s) => s.url)).toEqual([`${BASE}/v1/search`]);
+  });
+});
+
+describe("a relative base URL with the caller's own fetch", () => {
+  const ANSWERED = 'https://proxy.example.test/api/pplx/search';
+
+  it.each([
+    ['without a page address', undefined],
+    ['with a page address', { href: 'https://app.example.test/chat' }],
+  ])('is handed to that fetch as it was written, %s', async (_label, location) => {
+    vi.stubGlobal('location', location);
+    const { sent, http } = recording(() => new Response(FOUND), { baseUrl: '/api/pplx' });
+
+    expect(await search(http, 'prism')).toEqual(RESULTS);
+    expect(sent.map((s) => s.url)).toEqual(['/api/pplx/search']);
+  });
+
+  it('accepts the answer from the address that fetch chose', async () => {
+    const { http } = recording(() => from(ANSWERED, FOUND), { baseUrl: '/api/pplx' });
+
+    expect(await search(http, 'prism')).toEqual(RESULTS);
+  });
+
+  it.each(
+    [301, 302, 303, 307, 308].flatMap((status) =>
+      ['/moved', 'moved', ANSWERED, 'https://other.example.test/'].map((location) => [status, location] as const),
+    ),
+  )('does not follow a %i to %s', async (status, location) => {
+    const { sent, http } = recording(() => from(ANSWERED, null, { status, headers: { location } }), { baseUrl: '/api/pplx' });
+
+    const error = await failure(() => search(http, 'prism'));
+
+    expect(error.code).toBe('provider_error');
+    expect(error.status).toBe(status);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('refuses an answer that fetch marked as redirected', async () => {
+    const answer = from(ANSWERED, FOUND);
+    Object.defineProperty(answer, 'redirected', { value: true });
+    const { http } = recording(() => answer, { baseUrl: '/api/pplx' });
+
+    expect((await failure(() => search(http, 'prism'))).code).toBe('provider_error');
+  });
+
+  it('refuses an answer whose url is not text', async () => {
+    const { http } = recording(
+      () => ({ type: 'basic', redirected: false, url: 42, status: 200, headers: new Headers(), body: null, json: async () => JSON.parse(FOUND) }),
+      { baseUrl: '/api/pplx' },
+    );
+
+    expect((await failure(() => search(http, 'prism'))).code).toBe('provider_error');
   });
 });
 
