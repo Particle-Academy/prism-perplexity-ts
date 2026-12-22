@@ -3,6 +3,7 @@
  *
  * No test here opens a connection: every fetch is a function that returns an answer.
  */
+import { inspect } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentClient, PerplexityError, embeddings, fetchTransport, search } from '../src/index.js';
 
@@ -40,6 +41,11 @@ function from(url: string, body: string | null, init: ResponseInit = {}): Respon
   const response = new Response(body, init);
   Object.defineProperty(response, 'url', { value: url });
   return response;
+}
+
+/** Everything of an error that can reach a log: its message and cause, and its own fields. */
+function shown(error: PerplexityError): string {
+  return [error.message, inspect(error.cause, { depth: null }), JSON.stringify(error)].join('\n');
 }
 
 async function failure(action: () => Promise<unknown>): Promise<PerplexityError> {
@@ -94,7 +100,7 @@ describe('a relative base URL', () => {
 
     expect(error.code).toBe('provider_error');
     expect(error.status).toBe(status);
-    expect(JSON.stringify(error)).not.toContain('https://example.test');
+    expect(shown(error)).not.toContain('https://example.test');
     expect(sent).toHaveLength(1);
   });
 
@@ -111,7 +117,7 @@ describe('a relative base URL', () => {
     const error = await failure(() => search(http, 'prism'));
 
     expect(error.code).toBe('provider_error');
-    expect(JSON.stringify(error)).not.toContain('https://example.test');
+    expect(shown(error)).not.toContain('https://example.test');
     expect(read).toBe(false);
     expect(sent).toHaveLength(1);
   });
@@ -248,7 +254,10 @@ describe('a response body that is not read', () => {
       headers: new Headers({ location: 'https://other.example.test/' }), body: { cancel },
     }));
 
-    expect((await failure(() => search(http, 'prism'))).status).toBe(302);
+    const error = await failure(() => search(http, 'prism'));
+
+    expect(error.code).toBe('provider_error');
+    expect(error.status).toBe(302);
   });
 });
 
@@ -470,5 +479,71 @@ describe("a custom fetch's status", () => {
 
     expect(error.code).toBe('provider_error');
     expect(error.message).toContain('status');
+  });
+});
+
+describe('an address with a scheme of its own', () => {
+  it.each([
+    ['another host', 'app://a', 'app://b/search'],
+    ['another port', 'app://a:1', 'app://a:2/search'],
+    ['another scheme', 'app://a', 'app2://a/search'],
+    ['a blob of another page', 'blob:https://a.example.test', 'blob:https://b.example.test/search'],
+  ])('refuses an answer from %s', async (_label, baseUrl, url) => {
+    const { http } = recording(() => from(url, FOUND), { baseUrl });
+
+    const error = await failure(() => search(http, 'prism'));
+
+    expect(error.code).toBe('provider_error');
+    expect(shown(error)).not.toContain('https://example.test');
+  });
+
+  it('accepts an answer from its own host', async () => {
+    const { http } = recording(() => from('app://a/search', FOUND), { baseUrl: 'app://a' });
+
+    expect(await search(http, 'prism')).toEqual(RESULTS);
+  });
+
+  it.each([
+    ['http://api.example.test', 'http://api.example.test:80/search'],
+    ['http://api.example.test:80', 'http://api.example.test/search'],
+    ['https://api.example.test', 'https://api.example.test:443/search'],
+    ['https://api.example.test:443', 'https://api.example.test/search'],
+  ])('treats %s and %s as the same, with and without the default port', async (baseUrl, url) => {
+    const { http } = recording(() => from(url, FOUND), { baseUrl });
+
+    expect(await search(http, 'prism')).toEqual(RESULTS);
+  });
+});
+
+describe('the vectors embeddings() returns', () => {
+  it('belong to the caller: changing one in place does not change the next answer of a client that keeps answers', async () => {
+    const kept = { status: 200, json: { data: [{ index: 0, embedding: [1, 2] }, { index: 1, embedding: [3, 4] }] } };
+    const http = async () => kept;
+    const request = { model: 'm', inputs: ['a', 'b'] };
+
+    const first = await embeddings(http, request);
+    first.embeddings[0]?.push(9);
+    first.embeddings[1]?.splice(0, 1, 7);
+
+    expect((await embeddings(http, request)).embeddings).toEqual([[1, 2], [3, 4]]);
+  });
+
+  it('are separate, even when the client gives one list twice', async () => {
+    const one = [1, 2];
+    const { embeddings: vectors } = await embeddings(
+      async () => ({ status: 200, json: { data: [{ index: 0, embedding: one }, { index: 1, embedding: one }] } }),
+      { model: 'm', inputs: ['a', 'b'] },
+    );
+    vectors[0]?.push(9);
+
+    expect(vectors[1]).toEqual([1, 2]);
+  });
+
+  it('never have a gap: a list with one is refused', async () => {
+    const json = { data: [{ index: 0, embedding: [1, , 3] as number[] }] };
+
+    const error = await failure(() => embeddings(async () => ({ status: 200, json }), { model: 'm', inputs: ['a'] }));
+
+    expect(error.code).toBe('invalid_response');
   });
 });

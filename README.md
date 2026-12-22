@@ -26,9 +26,16 @@ const results = await search(http, 'what changed in node 24');
 
 `fetchTransport()` follows a redirect only while scheme, host and port stay the
 same, at most 10 for one call, and never to a `Location` carrying a user name or
-password; any other redirect throws `PerplexityError` with code `provider_error`.
+password, not even one it takes over from your `baseUrl`; any other redirect
+throws `PerplexityError` with code `provider_error`. If your `baseUrl` redirects to
+another address, set it to the final one.
 In a browser no redirect is followed, because `fetch` does not show a page where
-it leads.
+it leads. With a `baseUrl` of another kind of scheme, such as `app:`, none is
+followed either.
+
+Write a full `baseUrl` with its scheme. `localhost:8080` is read as an address of the
+scheme `localhost:`, so an answer your own `fetch` reports from
+`http://localhost:8080` is refused.
 
 A relative `baseUrl`, such as `/api/perplexity` for a proxy on your own site, is
 handed to `fetch` as it is, the platform's or your own. A browser reads it like
@@ -40,16 +47,17 @@ address is yours.
 `redirect: 'manual'` and return each redirect unfollowed. A fetch that follows
 one itself has already sent your input to the new address, and the package
 cannot always tell. It refuses, with `provider_error`, a response marked
-`redirected`, a response whose `url` is of another origin (with a relative `baseUrl`
-the origins are not compared) or is not a string, and a response whose `type`,
-`url`, `redirected` or `status` cannot be read. A response without a `url`, as a
+`redirected`, a response whose `url` is of another origin or is not an absolute URL
+(with a relative `baseUrl` neither is checked) or is not a string, and a response
+whose `type`, `url`, `redirected` or `status` cannot be read. A response without a `url`, as a
 rebuilt `new Response(text, init)` or a test double has, is accepted; if your fetch followed a redirect before rebuilding it, nothing
 shows that. A mocked response needs a numeric `status`.
 
 `search()` takes a single query or an array of them. A failure throws
 `PerplexityError`, whose `code` names what went wrong rather than leaving you to
 parse a message. A JSON object with a status outside
-200 to 299 is a failure: `provider_error`, with that `status`. An answer
+200 to 299 is a failure: `provider_error`, with that `status`. An error inside a 200
+answer has status 200. An answer
 that is not a JSON object throws `unreadable_response`. Your own `HttpClient` must
 return a numeric `status`: `search()` and `embeddings()` refuse an answer without
 one, `AgentClient` does not always.
@@ -65,7 +73,8 @@ package sends `inputs`.
 A successful answer must also hold exactly one result for each input, each result
 its own `index`, counted from 0, and the vectors must all have the same length
 and not be empty. Otherwise the call throws `invalid_response`. The vectors come
-back in the order of your inputs.
+back in the order of your inputs. `embeddings()` with no inputs refuses an answer
+without `data`.
 
 ## The Agent API is long-running, so it is polled explicitly
 

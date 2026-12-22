@@ -180,9 +180,13 @@ export function fetchTransport(options: {
   };
 }
 
-/** Whether both have the same scheme, host and port. A `blob:` URL has the origin of the page that made it. */
+/**
+ * Whether both have the same scheme, host and port. All three are compared: `origin`
+ * is the text "null" for a scheme such as `app:`, so two hosts would look the same,
+ * and a `blob:` URL has no host, only the origin of the page that made it.
+ */
 function sameOrigin(a: URL, b: URL): boolean {
-  return a.protocol === b.protocol && a.origin === b.origin;
+  return a.protocol === b.protocol && a.host === b.host && a.origin === b.origin;
 }
 
 /** The next hop, or null when `location` is missing or leaves the origin of `current`. */
@@ -407,9 +411,11 @@ function vectorsByIndex(data: unknown, count: number, status: number): number[][
   }
 
   const vectors = Array.from({ length: count }, (_, index) => {
-    const vector = byIndex.get(index);
+    const given = byIndex.get(index);
+    // A new list, so that the caller can change it without changing what the client holds.
+    const vector: unknown[] | null = Array.isArray(given) ? [...given] : null;
 
-    if (!Array.isArray(vector) || !vector.every((value) => Number.isFinite(value))) {
+    if (vector === null || !vector.every((value) => Number.isFinite(value))) {
       throw refuse(
         'The embeddings response holds a vector that is not a list of numbers. Encoded vectors are not supported.',
       );
