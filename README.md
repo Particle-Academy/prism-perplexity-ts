@@ -30,7 +30,9 @@ redirect throws `PerplexityError` with code `provider_error`.
 
 A relative `baseUrl`, such as `/api/perplexity` for a proxy on your own site, is
 read from the address of the page. Outside a browser there is no page address,
-and every call then throws `invalid_argument` before anything is sent.
+and every call then throws `invalid_argument` before anything is sent. If you pass
+your own `fetch`, it gets the relative URL as it is, and every redirect throws
+`provider_error`, because the package cannot know which address is yours.
 
 **If you pass your own `fetch`, it must not follow redirects.** It must honour
 `redirect: 'manual'` and return each redirect unfollowed. A fetch that follows

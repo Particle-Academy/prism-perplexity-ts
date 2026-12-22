@@ -81,7 +81,9 @@ const MAX_REDIRECTS = 10;
  *
  * A relative `baseUrl` is read from the address of the page, as `fetch` in a
  * browser would. Without a page address every call throws `invalid_argument`
- * before anything is sent.
+ * before anything is sent. A custom `fetch` gets the relative URL as it is. Where
+ * it sends that is not known here, so no redirect is followed then, and the
+ * response's `url` is not compared.
  *
  * Line breaks, tabs and spaces around the API key are removed, because a key read
  * from a file often ends in a line break. If the key then holds a character that
@@ -93,7 +95,7 @@ const MAX_REDIRECTS = 10;
  * `redirected` fields, so the transport refuses, with `provider_error` and
  * without returning the body:
  *  - a response with `redirected` set (any truthy value);
- *  - a response whose `url` is of another origin than the one requested;
+ *  - a response whose `url` is of another origin than the absolute one requested;
  *  - a response whose `url` is set but is not a string;
  *  - a response whose `type`, `status`, `url` or `redirected` cannot be read, or
  *    whose `status` is not a number.
@@ -125,7 +127,9 @@ export function fetchTransport(options: {
       );
     }
 
-    let url = absoluteUrl(`${baseUrl}${request.path}`);
+    let url = `${baseUrl}${request.path}`;
+    // The caller's own fetch may add its own base, so it gets a relative URL as it is.
+    if (options.fetch === undefined) url = absoluteUrl(url);
     let method: string = request.method;
     let body = request.body === undefined ? undefined : JSON.stringify(request.body);
     let response: Response;
@@ -260,6 +264,8 @@ function checkOrigin(requested: string, meta: ResponseMeta): 'same' | 'other' | 
   if (meta.redirected) return 'other';
   if (meta.url === undefined || meta.url === null || meta.url === '') return 'same';
   if (typeof meta.url !== 'string') return 'unknown';
+  // Only the caller's own fetch knows where a relative URL went: nothing to compare with.
+  if (!URL.canParse(requested)) return 'same';
   try {
     return sameOrigin(new URL(meta.url), new URL(requested)) ? 'same' : 'other';
   } catch {
