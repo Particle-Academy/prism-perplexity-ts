@@ -28,12 +28,16 @@ const results = await search(http, 'what changed in node 24');
 same, and never to a `Location` carrying a user name or password; any other
 redirect throws `PerplexityError` with code `provider_error`.
 
+A relative `baseUrl`, such as `/api/perplexity` for a proxy on your own site, is
+read from the address of the page. Outside a browser there is no page address,
+and every call then throws `invalid_argument` before anything is sent.
+
 **If you pass your own `fetch`, it must not follow redirects.** It must honour
 `redirect: 'manual'` and return each redirect unfollowed. A fetch that follows
 one itself has already sent your input to the new address, and the package
 cannot always tell. It refuses, with `provider_error`, a response marked
 `redirected`, a response whose `url` is of another origin or is not a string,
-and a response whose `url`, `redirected` or `status` cannot be read. A response
+and a response whose `type`, `url`, `redirected` or `status` cannot be read. A response
 without a `url`, as a rebuilt `new Response(text, init)` or a test double has,
 is accepted; if your fetch followed a redirect before rebuilding it, nothing
 shows that. A mocked response needs a numeric `status`.
@@ -52,9 +56,10 @@ of numbers, so such an answer throws `PerplexityError` with code
 `invalid_response`. Perplexity also documents the request field as `input`; this
 package sends `inputs`.
 
-The answer must also hold exactly one result for each input, and each result its
-own `index`, counted from 0. The vectors come back in the order of your inputs.
-Anything else throws `invalid_response`.
+A successful answer must also hold exactly one result for each input, each result
+its own `index`, counted from 0, and the vectors must all have the same length
+and not be empty. Otherwise the call throws `invalid_response`. The vectors come
+back in the order of your inputs.
 
 ## The Agent API is long-running, so it is polled explicitly
 
@@ -94,12 +99,17 @@ forever or treating a still-running task as finished.
 The sleeper is injectable (`Sleeper`), which is what makes the polling
 behaviour testable without waiting in real time.
 
-## Your API key never reaches this package's error paths
+## This package does not write your API key into an error
 
-`fetchTransport` holds the key and puts it on the request. Errors carry the
-status and the provider's message; they do not carry the request headers. That
+`fetchTransport` holds the key and puts it on the request. A `PerplexityError`
+carries the status and the provider's message, not the request headers. That
 matters because a thrown error in an agent framework tends to end up in a log,
 a span, or a model's context.
+
+A key with a control character inside it, such as a line break, throws
+`invalid_argument` before anything is sent, because the error `fetch` throws for
+it shows the whole key. Two texts are passed on as they are: the provider's own
+message, and an error thrown by your own `fetch`.
 
 ## Parity
 

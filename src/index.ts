@@ -73,10 +73,16 @@ const MAX_REDIRECTS = 10;
  * A transport over `fetch`, for a caller who does not want to write one.
  *
  * A redirect is followed only while scheme, host and port stay the same. Any
- * other redirect is not followed, and the call throws `provider_error` with
- * the redirect's status. Each hop is compared with the one before it, so a
- * chain never leaves the origin it started on. A `Location` carrying a user name
- * or password is not followed either.
+ * other redirect is not followed, and the call throws `provider_error`. The error
+ * has the redirect's status, or null where that is not known: in a browser, and
+ * when a custom `fetch` followed the redirect itself. Each hop is compared with
+ * the one before it, so a chain never leaves the origin it started on. A
+ * `Location` carrying a user name or password is not followed either.
+ *
+ * A relative `baseUrl` is read from the address of the page, as `fetch` in a
+ * browser would. Without a page address every call throws `invalid_argument`, and
+ * so it does for an API key with a control character inside it, because no header
+ * can carry one. Nothing is sent in either case.
  *
  * A custom `fetch` MUST honour `redirect: 'manual'` and hand each redirect back
  * unfollowed. Where a response came from is read only from its `url` and
@@ -85,7 +91,8 @@ const MAX_REDIRECTS = 10;
  *  - a response with `redirected` set (any truthy value);
  *  - a response whose `url` is of another origin than the one requested;
  *  - a response whose `url` is set but is not a string;
- *  - a response whose `status`, `url` or `redirected` cannot be read.
+ *  - a response whose `type`, `status`, `url` or `redirected` cannot be read, or
+ *    whose `status` is not a number.
  * A response without a `url` (a rebuilt `Response` has an empty one) is
  * accepted. If the custom fetch followed a redirect and its response has neither
  * `url` nor `redirected`, or a forged `url`, the transport cannot tell. By the
@@ -99,13 +106,21 @@ export function fetchTransport(options: {
 }): HttpClient {
   const baseUrl = (options.baseUrl ?? 'https://api.perplexity.ai').replace(/\/$/, '');
   const doFetch = options.fetch ?? globalThis.fetch;
+  const keyCanBeSent = canBeSent(options.apiKey);
   const headers = {
     Authorization: `Bearer ${options.apiKey}`,
     'Content-Type': 'application/json',
   };
 
   return async (request) => {
-    let url = `${baseUrl}${request.path}`;
+    if (!keyCanBeSent) {
+      throw new PerplexityError(
+        'invalid_argument',
+        'The API key has a control character inside it, such as a line break, so it cannot be sent.',
+      );
+    }
+
+    let url = absoluteUrl(`${baseUrl}${request.path}`);
     let method: string = request.method;
     let body = request.body === undefined ? undefined : JSON.stringify(request.body);
     let response: Response;
@@ -121,7 +136,7 @@ export function fetchTransport(options: {
       // A fetch that followed a redirect itself bypassed the check below.
       const origin = checkOrigin(url, meta);
       if (origin !== 'same') {
-        await release(response);
+        release(response);
         throw origin === 'unknown' ? unreadableUrl(meta.status) : redirectNotFollowed(null);
       }
       status = meta.status;
@@ -131,7 +146,7 @@ export function fetchTransport(options: {
       if (next === null || hop >= MAX_REDIRECTS) break;
 
       // The redirect's own body is not read; release it before the next hop.
-      await release(response);
+      release(response);
 
       // The method and body change exactly as `fetch` itself would change them.
       if (status === 303 || ((status === 301 || status === 302) && method === 'POST')) {
@@ -144,7 +159,7 @@ export function fetchTransport(options: {
     // A redirect that reaches here was not followed. Its body is not an answer
     // to the request, so it is never handed to the caller as one.
     if (status >= 300 && status < 400) {
-      await release(response);
+      release(response);
       throw redirectNotFollowed(status);
     }
 
@@ -162,13 +177,43 @@ export function fetchTransport(options: {
   };
 }
 
+/**
+ * Whether a header can carry the key. `fetch` drops white space at the end of a
+ * header value, and its error for any other line break shows the whole value.
+ */
+function canBeSent(apiKey: string): boolean {
+  return !/[\x00-\x08\x0a-\x1f\x7f]/.test(String(apiKey).replace(/[\t\n\r ]+$/, ''));
+}
+
+/** `url` itself when it is absolute, otherwise `url` read from the address of the page. */
+function absoluteUrl(url: string): string {
+  if (URL.canParse(url)) return url;
+
+  const page = (globalThis as { location?: { href?: unknown } }).location?.href;
+
+  if (typeof page === 'string' && URL.canParse(url, page)) {
+    const resolved = new URL(url, page);
+    if (resolved.protocol === 'https:' || resolved.protocol === 'http:') return resolved.href;
+  }
+
+  throw new PerplexityError(
+    'invalid_argument',
+    'The baseUrl is not an absolute URL, and there is no page address to read it from.',
+  );
+}
+
+/** Whether both have the same scheme, host and port. A `blob:` URL has the origin of the page that made it. */
+function sameOrigin(a: URL, b: URL): boolean {
+  return a.protocol === b.protocol && a.origin === b.origin;
+}
+
 /** The next hop, or null when `location` is missing or leaves the origin of `current`. */
 function nextUrl(current: string, location: string | null): string | null {
   if (location === null) return null;
   try {
     const from = new URL(current);
     const to = new URL(location, from);
-    if (from.origin === 'null' || to.origin !== from.origin) return null;
+    if (from.origin === 'null' || !sameOrigin(from, to)) return null;
     // fetch refuses a URL with credentials, and they are not the endpoint's to set.
     if (to.username !== '' || to.password !== '') return null;
     return to.href;
@@ -203,7 +248,7 @@ function readMeta(response: Response): ResponseMeta {
   } catch {
     throw new PerplexityError(
       'provider_error',
-      'The fetch returned a response whose status, url or redirected field could not be read.',
+      'The fetch returned a response whose type, status, url or redirected field could not be read.',
     );
   }
 }
@@ -219,7 +264,7 @@ function checkOrigin(requested: string, meta: ResponseMeta): 'same' | 'other' | 
   if (meta.url === undefined || meta.url === null || meta.url === '') return 'same';
   if (typeof meta.url !== 'string') return 'unknown';
   try {
-    return new URL(meta.url).origin === new URL(requested).origin ? 'same' : 'other';
+    return sameOrigin(new URL(meta.url), new URL(requested)) ? 'same' : 'other';
   } catch {
     return 'other';
   }
@@ -235,10 +280,15 @@ function locationOf(response: Response): string | null {
   }
 }
 
-/** Releases a body that will not be read, whatever kind of object holds it. */
-async function release(response: Response): Promise<void> {
+/**
+ * Releases a body that will not be read, whatever kind of object holds it.
+ *
+ * Not waited for: when the custom fetch kept a copy of the response, the cancel
+ * settles only once that copy is read to the end or cancelled too.
+ */
+function release(response: Response): void {
   try {
-    await response.body?.cancel();
+    Promise.resolve(response.body?.cancel()).catch(() => {});
   } catch {
     // Nothing to release, or it cannot be; either way it is not read.
   }
@@ -324,6 +374,11 @@ export async function embeddings(
   http: HttpClient,
   request: EmbeddingsRequest,
 ): Promise<EmbeddingsResponse> {
+  // Taken before the request, so that the answer is checked against what was
+  // sent even if the caller, or a client, changes its list meanwhile.
+  const inputs = [...request.inputs];
+  const count = inputs.length;
+
   const { data, status } = await readJson(
     http,
     {
@@ -331,7 +386,7 @@ export async function embeddings(
       path: request.contextualized === true ? '/contextualized-embeddings' : '/embeddings',
       body: compact({
         model: request.model,
-        inputs: [...request.inputs],
+        inputs,
         document_context: request.documentContext ?? null,
       }),
     },
@@ -340,7 +395,7 @@ export async function embeddings(
   );
 
   return {
-    embeddings: vectorsByIndex(data.data, request.inputs.length, status),
+    embeddings: vectorsByIndex(data.data, count, status),
     usage: isJsonObject(data.usage) ? data.usage : {},
     model: typeof data.model === 'string' ? data.model : null,
   };
@@ -371,7 +426,7 @@ function vectorsByIndex(data: unknown, count: number, status: number): number[][
     byIndex.set(index, row.embedding);
   }
 
-  return Array.from({ length: count }, (_, index) => {
+  const vectors = Array.from({ length: count }, (_, index) => {
     const vector = byIndex.get(index);
 
     if (!Array.isArray(vector) || !vector.every((value) => Number.isFinite(value))) {
@@ -382,6 +437,12 @@ function vectorsByIndex(data: unknown, count: number, status: number): number[][
 
     return vector as number[];
   });
+
+  if (vectors.some((vector) => vector.length === 0 || vector.length !== vectors[0]?.length)) {
+    throw refuse('The embeddings response holds an empty vector, or vectors of different lengths.');
+  }
+
+  return vectors;
 }
 
 // -- the Agent API -----------------------------------------------------------
