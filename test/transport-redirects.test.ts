@@ -452,6 +452,78 @@ describe("a custom fetch's response metadata", () => {
   });
 
   it.each([
+    ['missing', { url: undefined }],
+    ['null', { url: null }],
+    ['empty', { url: '' }],
+  ])('with a url that is %s is accepted', async (_label, fields) => {
+    const http = transport(() => plain(fields));
+
+    expect(await search(http, 'prism')).toEqual([{ url: 'https://example.test' }]);
+  });
+
+  it('is accepted when it is a rebuilt Response, and an error reads as the provider sent it', async () => {
+    const found = transport(() => new Response('{"results":[{"url":"https://example.test"}]}', { status: 200 }));
+    const denied = transport(() => new Response('{"error":{"message":"bad key","type":"auth"}}', { status: 401 }));
+
+    expect(await search(found, 'prism')).toEqual([{ url: 'https://example.test' }]);
+    const error = await failure(() => search(denied, 'prism'));
+    expect(error.type).toBe('auth');
+    expect(error.message).toBe('bad key');
+  });
+
+  it.each([
+    ['missing', { url: undefined }],
+    ['null', { url: null }],
+    ['empty', { url: '' }],
+  ])('marked redirected with a url that is %s is refused', async (_label, fields) => {
+    const http = transport(() => plain({ redirected: true, ...fields }));
+
+    const error = await failure(() => search(http, 'prism'));
+
+    expect(error.code).toBe('provider_error');
+    expect(error.message).toContain('redirect that was not followed');
+  });
+
+  it.each([
+    ['another host', 'http://127.0.0.2:9/search'],
+    ['another port', 'http://127.0.0.1:10/search'],
+    ['another scheme', 'https://127.0.0.1:9/search'],
+    ['no valid url', 'search'],
+  ])('with a url of %s is refused', async (_label, url) => {
+    const http = transport(() => plain({ url }));
+
+    const error = await failure(() => search(http, 'prism'));
+
+    expect(error.code).toBe('provider_error');
+  });
+
+  it('that is an unfollowed redirect without a url is followed on the same origin only', async () => {
+    for (const [location, expected] of [
+      ['/moved', [REQUESTED, `${BASE}/moved`]],
+      ['http://127.0.0.2:9/moved', [REQUESTED]],
+    ] as const) {
+      const requested: string[] = [];
+      const http = fetchTransport({
+        apiKey: KEY,
+        baseUrl: BASE,
+        fetch: (async (input: string) => {
+          requested.push(input);
+          return requested.length === 1
+            ? plain({ url: '', status: 307, headers: new Headers({ location }) })
+            : plain({ url: '' });
+        }) as unknown as typeof globalThis.fetch,
+      });
+
+      if (expected.length === 2) {
+        expect(await search(http, 'prism')).toEqual([{ url: 'https://example.test' }]);
+      } else {
+        expect((await failure(() => search(http, 'prism'))).status).toBe(307);
+      }
+      expect(requested).toEqual(expected);
+    }
+  });
+
+  it.each([
     ['true', true],
     ['1', 1],
     ["'yes'", 'yes'],
