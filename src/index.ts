@@ -87,7 +87,7 @@ const MAX_REDIRECTS = 10;
  *
  * Line breaks, tabs and spaces around the API key are removed, because a key read
  * from a file often ends in a line break. If the key then holds a character that
- * cannot stand in a header, every call throws `invalid_argument` before anything is
+ * cannot stand in a header, the call throws `invalid_argument` before anything is
  * sent: the error `fetch` throws for a line break there shows the whole key.
  *
  * A custom `fetch` MUST honour `redirect: 'manual'` and hand each redirect back
@@ -112,15 +112,11 @@ export function fetchTransport(options: {
 }): HttpClient {
   const baseUrl = (options.baseUrl ?? 'https://api.perplexity.ai').replace(/\/$/, '');
   const doFetch = options.fetch ?? globalThis.fetch;
-  const apiKey = String(options.apiKey).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
-  const keyCanBeSent = !/[^\t\x20-\x7e\x80-\xff]/.test(apiKey);
-  const headers = {
-    Authorization: `Bearer ${apiKey}`,
-    'Content-Type': 'application/json',
-  };
 
   return async (request) => {
-    if (!keyCanBeSent) {
+    // Read at every call, so that a key the caller replaced is the one sent.
+    const apiKey = String(options.apiKey).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
+    if (/[^\t\x20-\x7e\x80-\xff]/.test(apiKey)) {
       throw new PerplexityError(
         'invalid_argument',
         'The API key holds a character that cannot stand in a header, such as a line break, so nothing was sent.',
@@ -137,6 +133,8 @@ export function fetchTransport(options: {
     let status: number;
 
     for (let hop = 0; ; hop++) {
+      // A new object each time: a custom fetch may change it, and that is for this request only.
+      const headers = { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' };
       response = await doFetch(url, { method, headers, body, redirect: 'manual' });
       const meta = readMeta(response);
 
