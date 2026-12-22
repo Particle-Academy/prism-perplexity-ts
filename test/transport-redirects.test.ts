@@ -467,7 +467,7 @@ describe("a custom fetch's response metadata", () => {
 
     expect(await search(found, 'prism')).toEqual([{ url: 'https://example.test' }]);
     const error = await failure(() => search(denied, 'prism'));
-    expect(error.type).toBe('auth');
+    expect(error.providerType).toBe('auth');
     expect(error.message).toBe('bad key');
   });
 
