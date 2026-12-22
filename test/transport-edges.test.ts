@@ -292,6 +292,109 @@ describe('the inputs of embeddings', () => {
   });
 });
 
+describe('the headers of a request', () => {
+  /** What the server sees, copied at the moment of the request; `change` is what the caller's own fetch does to its headers. */
+  function changing(change: (headers: Record<string, string>, call: number) => void, reply = (_call: number) => new Response(FOUND)) {
+    const seen: Record<string, string>[] = [];
+    const fetch = (async (_url: string, init: { headers: Record<string, string> }) => {
+      const call = seen.length + 1;
+      change(init.headers, call);
+      seen.push({ ...init.headers });
+      return reply(call);
+    }) as unknown as typeof globalThis.fetch;
+    return { seen, http: fetchTransport({ apiKey: KEY, baseUrl: BASE, fetch }) };
+  }
+
+  it('do not carry what the fetch added for an earlier call', async () => {
+    const users = ['alice', 'bob'];
+    const { seen, http } = changing((headers, call) => { headers['X-User'] ??= users[call - 1] as string; });
+
+    await search(http, 'one');
+    await search(http, 'two');
+
+    expect(seen.map((headers) => headers['X-User'])).toEqual(['alice', 'bob']);
+  });
+
+  it('hold the key again after the fetch removed it from an earlier call', async () => {
+    const { seen, http } = changing((headers, call) => { if (call === 1) delete headers.Authorization; });
+
+    await search(http, 'one');
+    await search(http, 'two');
+
+    expect(seen.map((headers) => headers.Authorization)).toEqual([undefined, `Bearer ${KEY}`]);
+  });
+
+  it('are new for the request after a redirect too', async () => {
+    const { seen, http } = changing(
+      (headers, call) => { if (call === 1) { headers['X-Once'] = 'yes'; delete headers.Authorization; } },
+      (call) => (call === 1 ? new Response(null, { status: 307, headers: { location: '/moved' } }) : new Response(FOUND)),
+    );
+
+    expect(await search(http, 'prism')).toEqual(RESULTS);
+    expect(seen).toEqual([
+      { 'Content-Type': 'application/json', 'X-Once': 'yes' },
+      { Authorization: `Bearer ${KEY}`, 'Content-Type': 'application/json' },
+    ]);
+  });
+});
+
+describe('an API key that changes', () => {
+  const authorizations = (sent: Sent[]) => sent.map((s) => new Headers(s.init.headers).get('authorization'));
+
+  function withOptions(options: { apiKey: string }) {
+    const sent: Sent[] = [];
+    const fetch = (async (url: string, init: RequestInit) => {
+      sent.push({ url, init: { ...init, headers: { ...(init.headers as Record<string, string>) } } });
+      return new Response(FOUND);
+    }) as unknown as typeof globalThis.fetch;
+    return { sent, http: fetchTransport(Object.assign(options, { baseUrl: BASE, fetch })) };
+  }
+
+  it('is sent as it is at each call', async () => {
+    const options = { apiKey: 'first-key' };
+    const { sent, http } = withOptions(options);
+
+    await search(http, 'one');
+    options.apiKey = 'second-key\n';
+    await search(http, 'two');
+
+    expect(authorizations(sent)).toEqual(['Bearer first-key', 'Bearer second-key']);
+  });
+
+  it('is read once for each call when it is a getter', async () => {
+    let reads = 0;
+    const { sent, http } = withOptions({ get apiKey() { reads += 1; return `key-${reads}`; } });
+    reads = 0;
+
+    await search(http, 'one');
+    await search(http, 'two');
+
+    expect(authorizations(sent)).toEqual(['Bearer key-1', 'Bearer key-2']);
+  });
+
+  it('works again once one that no header can carry is replaced', async () => {
+    const options = { apiKey: 'first-half\nsecond-half' };
+    const { sent, http } = withOptions(options);
+
+    expect((await failure(() => search(http, 'one'))).code).toBe('invalid_argument');
+    options.apiKey = 'good-key';
+
+    expect(await search(http, 'two')).toEqual(RESULTS);
+    expect(authorizations(sent)).toEqual(['Bearer good-key']);
+  });
+
+  it('is refused once it can no longer stand in a header', async () => {
+    const options = { apiKey: 'good-key' };
+    const { sent, http } = withOptions(options);
+
+    await search(http, 'one');
+    options.apiKey = 'first-half\nsecond-half';
+
+    expect((await failure(() => search(http, 'two'))).code).toBe('invalid_argument');
+    expect(authorizations(sent)).toEqual(['Bearer good-key']);
+  });
+});
+
 describe('an API key that no header can carry', () => {
   it.each([
     ['a line feed', 'first-half\nsecond-half'],
