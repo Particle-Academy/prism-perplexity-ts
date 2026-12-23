@@ -30,8 +30,8 @@ password, not even one it takes over from your `baseUrl`; any other redirect
 throws `PerplexityError` with code `provider_error`. If your `baseUrl` redirects to
 another address, set it to the final one.
 In a browser no redirect is followed, because `fetch` does not show a page where
-it leads. With a `baseUrl` of another kind of scheme, such as `app:`, none is
-followed either.
+it leads. With a `baseUrl` whose scheme has no origin of its own, such as `app:`,
+none is followed either.
 
 Write a full `baseUrl` with its scheme. `localhost:8080` is read as an address of the
 scheme `localhost:`, so an answer your own `fetch` reports from
