@@ -57,7 +57,8 @@ shows that. A mocked response needs a numeric `status`.
 `PerplexityError`, whose `code` names what went wrong rather than leaving you to
 parse a message. A JSON object with a status outside
 200 to 299 is a failure: `provider_error`, with that `status`. An error inside a 200
-answer has status 200. An answer
+answer has status 200. `AgentClient` does not throw for an error inside a 200 answer
+about a run: it returns the run with `error` set. An answer
 that is not a JSON object throws `unreadable_response`. Your own `HttpClient` must
 return a numeric `status`: `search()` and `embeddings()` refuse an answer without
 one, `AgentClient` does not always.

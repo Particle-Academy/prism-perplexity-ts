@@ -18,7 +18,10 @@ export function isJsonObject(value: unknown): value is JsonObject {
 export type PerplexityErrorCode =
   /** The endpoint did not return a JSON object at all. */
   | 'unreadable_response'
-  /** The endpoint returned JSON, and it carried an error. */
+  /**
+   * The endpoint answered with an error or an error status, or with a redirect that was not
+   * followed. Also when where a custom fetch's response came from cannot be checked.
+   */
   | 'provider_error'
   /** The response is missing something this client requires to proceed. */
   | 'invalid_response'
@@ -113,7 +116,7 @@ export function fetchTransport(options: {
 
   return async (request) => {
     // Read at every call, so that a key the caller replaced is the one sent.
-    const apiKey = String(options.apiKey).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
+    const apiKey = String(options.apiKey).replace(/^[ \t\r\n]+/, '').replace(/(?<![ \t\r\n])[ \t\r\n]+$/, '');
     if (/[^\t\x20-\x7e\x80-\xff]/.test(apiKey)) {
       throw new PerplexityError(
         'invalid_argument',
@@ -181,9 +184,11 @@ export function fetchTransport(options: {
 }
 
 /**
- * Whether both have the same scheme, host and port. All three are compared: `origin`
- * is the text "null" for a scheme such as `app:`, so two hosts would look the same,
- * and a `blob:` URL has no host, only the origin of the page that made it.
+ * Whether both have the same scheme, host and port. `origin` alone does not tell: it
+ * is the text "null" for a scheme such as `app:`, so two hosts would look the same. Nor
+ * does the host: a `blob:` URL has none, only the origin of the page that made it. A
+ * base without `//`, such as `localhost:8080`, has neither: `localhost:` is its scheme,
+ * and only that is compared.
  */
 function sameOrigin(a: URL, b: URL): boolean {
   return a.protocol === b.protocol && a.host === b.host && a.origin === b.origin;
@@ -258,7 +263,12 @@ function checkOrigin(requested: string, meta: ResponseMeta): 'same' | 'other' | 
 function locationOf(response: Response): string | null {
   try {
     const location: unknown = response.headers?.get('location');
-    return typeof location === 'string' ? location : null;
+    if (typeof location !== 'string') return null;
+    // A header holds one character for each byte. Read bytes above 0x7f as UTF-8, as Node's fetch does.
+    if (!/[\x80-\xff]/.test(location) || /[^\0-\xff]/.test(location)) return location;
+    return new TextDecoder('utf-8', { ignoreBOM: true }).decode(
+      Uint8Array.from(location, (character) => character.charCodeAt(0)),
+    );
   } catch {
     return null;
   }
